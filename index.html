@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#16a34a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Split</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;background:#f3f4f6;color:#111}
+header{background:#16a34a;color:#fff;padding:14px 16px;font-size:20px;font-weight:700}
+main{max-width:560px;margin:0 auto;padding:12px}
+section{background:#fff;border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0002}
+h2{margin:0 0 10px;font-size:15px;color:#16a34a}
+input,select{width:100%;padding:10px;border:1px solid #ccc;border-radius:8px;font-size:16px;margin-bottom:6px;background:#fff}
+button,label.btn{display:inline-block;border:0;border-radius:10px;padding:11px 14px;font-size:15px;font-weight:600;color:#fff;background:#2563eb;margin:2px 4px 2px 0;cursor:pointer}
+.green{background:#16a34a}.orange{background:#ea580c}.wa{background:#25d366}.gray{background:#6b7280}.big{width:100%;padding:14px;font-size:17px}
+.item{border:1px solid #e5e7eb;border-radius:10px;padding:8px;margin-bottom:8px}
+.row{display:flex;gap:6px}.row input:first-child{flex:2}.row input:last-child{flex:1}
+.chip{padding:6px 10px;margin:2px;border-radius:99px;background:#e5e7eb;color:#333;font-size:14px}.chip.on{background:#16a34a;color:#fff}
+img{max-width:100%;border-radius:8px;margin-top:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid #eee;text-align:right}td:first-child,th:first-child{text-align:left}
+#msg{font-size:14px;color:#555;margin-top:6px;white-space:pre-line}.warn{color:#b45309}
+</style>
+</head>
+<body>
+<header>🧾 Split <small style="font-weight:400;font-size:13px">hitung split bill</small></header>
+<main>
+<section><h2>1. Peserta</h2>
+ <select id="jumlah"></select><div id="names"></div></section>
+
+<section><h2>2. Gambar Bill (opsional)</h2>
+ <label class="btn">🖼️ Galeri<input type="file" id="fGaleri" accept="image/*" hidden></label>
+ <label class="btn">📷 Foto Bill<input type="file" id="fKamera" accept="image/*" capture="environment" hidden></label>
+ <button class="orange" id="bOcr">🔍 Baca Bill (OCR)</button>
+ <div id="msg"></div><img id="preview" alt="" hidden></section>
+
+<section><h2>3. Daftar Menu</h2>
+ <div id="items"></div><button class="gray" id="bAdd">➕ Tambah Menu</button></section>
+
+<section><h2>4. Biaya Tambahan (Rp)</h2>
+ <div id="fees"></div></section>
+
+<button class="green big" id="bHitung">🧮 Hitung Biaya Split</button>
+<section id="hasil" hidden style="margin-top:12px"></section>
+<button class="wa big" id="bShare" hidden>📤 Share ke WhatsApp</button>
+</main>
+
+<script src="core.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const FEES = [['pajak','Pajak'],['handling','Biaya penanganan & pengiriman'],['resto','Restaurant fee / service'],
+              ['lain','Biaya lainnya'],['ongkir','Ongkos kirim'],['diskon','Diskon / voucher']];
+let imgCanvas = null, waText = '', worker = null;
+const items = []; // {nama, harga, sel:Set}
+
+// ---- peserta ----
+for (let i = 1; i <= 10; i++) $('jumlah').add(new Option(i + ' orang', i));
+$('jumlah').value = 2;
+function names() { return [...document.querySelectorAll('#names input')].map((x, i) => x.value.trim() || 'Orang ' + (i + 1)); }
+function renderNames() {
+  const n = +$('jumlah').value, old = names();
+  $('names').innerHTML = '';
+  for (let i = 0; i < n; i++) {
+    const inp = document.createElement('input'); inp.placeholder = 'Nama ' + (i + 1);
+    inp.value = (old[i] && !/^Orang \d+$/.test(old[i])) ? old[i] : '';
+    inp.oninput = renderItems; $('names').appendChild(inp);
+  }
+  items.forEach(it => { it.sel = new Set([...it.sel].filter(i => i < n)); if (!it.sel.size) it.sel = new Set([...Array(n).keys()]); });
+  renderItems();
+}
+$('jumlah').onchange = renderNames;
+
+// ---- menu ----
+function addItem(nama = '', harga = '') { items.push({ nama, harga, sel: new Set([...Array(+$('jumlah').value).keys()]) }); renderItems(); }
+function renderItems() {
+  const nm = names(); $('items').innerHTML = '';
+  items.forEach((it, idx) => {
+    const d = document.createElement('div'); d.className = 'item';
+    d.innerHTML = '<div class="row"><input placeholder="Nama menu"><input type="number" inputmode="numeric" placeholder="Harga"></div><div class="chips"></div>';
+    const [a, b] = d.querySelectorAll('input'); a.value = it.nama; b.value = it.harga;
+    a.oninput = () => it.nama = a.value; b.oninput = () => it.harga = b.value;
+    nm.forEach((n, i) => {
+      const c = document.createElement('button'); c.className = 'chip' + (it.sel.has(i) ? ' on' : ''); c.textContent = n;
+      c.onclick = () => { it.sel.has(i) ? it.sel.delete(i) : it.sel.add(i); c.classList.toggle('on'); };
+      d.querySelector('.chips').appendChild(c);
+    });
+    const del = document.createElement('button'); del.className = 'chip'; del.textContent = '🗑 hapus';
+    del.onclick = () => { items.splice(idx, 1); renderItems(); }; d.querySelector('.chips').appendChild(del);
+    $('items').appendChild(d);
+  });
+}
+$('bAdd').onclick = () => addItem();
+FEES.forEach(([k, label]) => { $('fees').insertAdjacentHTML('beforeend', `<label>${label}</label><input type="number" inputmode="numeric" id="f_${k}" value="0">`); });
+
+// ---- gambar & OCR ----
+function loadFile(f) {
+  if (!f) return; const img = new Image();
+  img.onload = () => {
+    const s = Math.min(4, Math.max(1, Math.round(1400 / img.width))); // perbesar gambar kecil agar OCR akurat
+    const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s;
+    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.3)'; g.drawImage(img, 0, 0, c.width, c.height);
+    imgCanvas = c; $('preview').src = URL.createObjectURL(f); $('preview').hidden = false; $('msg').textContent = 'Gambar siap. Tekan "Baca Bill (OCR)".';
+  };
+  img.src = URL.createObjectURL(f);
+}
+$('fGaleri').onchange = e => loadFile(e.target.files[0]);
+$('fKamera').onchange = e => loadFile(e.target.files[0]);
+
+$('bOcr').onclick = async () => {
+  if (!imgCanvas) { $('msg').textContent = '⚠️ Pilih atau foto bill dulu.'; return; }
+  if (!window.Tesseract) { $('msg').textContent = '⚠️ Library OCR belum termuat. Cek internet lalu muat ulang.'; return; }
+  $('bOcr').disabled = true; $('msg').textContent = '⏳ Menyiapkan OCR (pertama kali agak lama, perlu internet)...';
+  try {
+    worker = worker || await Tesseract.createWorker('eng', 1, { logger: m => { if (m.status === 'recognizing text') $('msg').textContent = '⏳ Membaca bill... ' + Math.round(m.progress * 100) + '%'; } });
+    await worker.setParameters({ tessedit_pageseg_mode: '6' });
+    const { data } = await worker.recognize(imgCanvas);
+    const r = Split.parseBill(data.text);
+    FEES.forEach(([k]) => $('f_' + k).value = r[k]);
+    for (let i = items.length - 1; i >= 0; i--) if (!items[i].nama && !items[i].harga) items.splice(i, 1);
+    r.items.forEach(x => addItem(x.nama, x.harga));
+    const s = r.items.reduce((a, x) => a + x.harga, 0);
+    let t = `✅ ${r.items.length} menu & biaya terbaca. Cek dan koreksi dulu.`;
+    if (r.subtotal && s !== r.subtotal) t += `\n⚠️ Jumlah menu ${Split.rp(s)} ≠ Subtotal bill ${Split.rp(r.subtotal)}. Ada menu yang terlewat/salah baca.`;
+    if (r.total) t += `\nℹ️ Total di bill: ${Split.rp(r.total)}. Samakan dengan Grand total.`;
+    $('msg').textContent = t; $('msg').className = t.includes('⚠️') ? 'warn' : '';
+  } catch (e) { $('msg').textContent = '❌ OCR gagal: ' + e.message; }
+  $('bOcr').disabled = false;
+};
+
+// ---- hitung & share ----
+$('bHitung').onclick = () => {
+  const list = items.filter(x => +x.harga > 0).map(x => ({ nama: x.nama, harga: +x.harga, sel: [...x.sel] }));
+  const h = $('hasil');
+  if (!list.length) { h.hidden = false; h.innerHTML = '⚠️ Isi minimal satu menu dengan harga.'; return; }
+  const fees = {}; FEES.forEach(([k]) => fees[k] = +$('f_' + k).value || 0);
+  const r = Split.hitung(names(), list, fees), rp = Split.rp; waText = r.wa;
+  h.hidden = false;
+  h.innerHTML = '<h2>Hasil Split</h2><table><tr><th>Nama</th><th>Menu</th><th>Tambahan</th><th>BAYAR</th></tr>' +
+    r.rows.map(x => `<tr><td>${x.nama.replace(/</g, '&lt;')}</td><td>${rp(x.sub)}</td><td>${rp(x.extra)}</td><td><b>${rp(x.bayar)}</b></td></tr>`).join('') +
+    `</table><p>Total menu <b>${rp(r.totalMenu)}</b> · Biaya bersih <b>${rp(r.biaya)}</b><br>Grand total <b>${rp(r.grand)}</b></p>`;
+  $('bShare').hidden = false; h.scrollIntoView({ behavior: 'smooth' });
+};
+$('bShare').onclick = () => window.open('https://wa.me/?text=' + encodeURIComponent(waText), '_blank');
+
+renderNames(); addItem();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
